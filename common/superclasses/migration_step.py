@@ -1,3 +1,4 @@
+from datetime import datetime
 import json
 import os
 from dotenv import load_dotenv
@@ -6,8 +7,10 @@ import pymysql
 from common.auxilium1.enums.data_location import DataLocation
 from common.enums.dump_file import DumpFile
 
+READ_FILES = []
 
 class MigrationStep:
+
     def __init__(self):
         load_dotenv()
 
@@ -82,6 +85,17 @@ class MigrationStep:
             json.dump(data, json_file, indent=4, sort_keys=False)
 
     def grab_data_from_data_location_automatically(self, data_location: DataLocation, data_access: str):
-        if data_location == DataLocation.LOCAL_FILE:
+        if data_location == DataLocation.IN_DATABASE.value:
             return data_access
-        return "UwU"
+
+        data_access = data_access.split("/")[-1] # get just the filename
+
+        READ_FILES.append(data_access)
+
+        data_access = os.getenv("AUX_1_DECRYPTED_FILES_DIRECTORY") + "/" + data_access
+
+        with (open(data_access, "rb")) as f:
+            return f.read().decode("utf-8")
+
+    def _to_mysql_datetime(self, iso: str) -> str:
+        return datetime.fromisoformat(iso).strftime("%Y-%m-%d %H:%M:%S")

@@ -13,3 +13,7 @@ class ObjectSchema(str, Enum):
     RFC822 = "RFC822"
     IMAGE = "IMAGE"
     MESSAGE_JSON_V1 = "MESSAGE_JSON_V1"
+
+    AUDIO = "AUDIO"
+    EMAIL_JSON_V1 = "EMAIL_JSON_V1"
+    VIDEO = "VIDEO"

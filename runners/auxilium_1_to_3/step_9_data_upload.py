@@ -1,4 +1,5 @@
 import datetime
+import json
 import uuid
 
 from dotenv import load_dotenv
@@ -295,6 +296,7 @@ class Step9DataUpload(MigrationStep):
                     VALUES
                     (
                         %(id)s,
+                        %(tenant_id)s,
                         %(created_at_utc)s,
                         %(data_enumerator_value_id)s,
                         %(language_code)s,
@@ -317,47 +319,60 @@ class Step9DataUpload(MigrationStep):
         # USERS + PROPERTIES
         print("    creating users")
         user_rows = []
-        property_rows = []
-        wemwbs_rows = []
-        unresolved_enum_refs = 0
+        user_property_rows = []
+        user_wemwbs_rows = []
+        user_unresolved_enum_refs = 0
 
         for user_id, user_data in self.indexed_data["users"].items():
             user_rows.append({
-                "id":                                       user_id,
-                "created_at_utc":                           user_data["creationTimestamp"],
-                "created_by_user_id":                       None,
-                "last_updated_at_utc":                      None,
-                "last_updated_by_user_id":                  None,
-                "email_address":                            user_data["emailAddress"],
-                "password_hash":                            user_data["password"],
-                "full_name":                                user_data["fullName"],
-                "full_address":                             None,
-                "telephone_number":                         user_data["telephoneNumber"],
-                "gender":                                   None,
-                "date_of_birth":                            self._date_or_none(user_data["dateOfBirth"]),
-                "how_did_you_find_out_about_our_service":   None,
-                "language_preference":                      "en-GB",
-                "has_email_address_been_verified":          1,  # <===== actually verify this
-                "allow_login":                              1,
-                "must_change_password":                     1,  # <===== !!! make sure that everybody knows this is coming !!!
-                "is_case_worker":                           0,
-                "is_case_worker_manager":                   0,
-                "is_administrator":                         0,
-                "totp_secret":                              None,
-                "totp_enabled":                             0,
-                "totp_enabled_at_utc":                      None,
-                "deletion_requested":                       0,
-                "deletion_request_reason":                  None,
+                "id": user_id,
+                "tenant_id": tenant_id,
+                "created_at_utc": user_data["creationTimestamp"],
+                "created_by_user_id": None,
+                "last_updated_at_utc": None,
+                "last_updated_by_user_id": None,
+                "email_address": user_data["emailAddress"],
+                "password_hash": user_data["password"],
+                "full_name": user_data["fullName"],
+                "full_address": None,
+                "telephone_number": user_data["telephoneNumber"],
+                "gender": None,
+                "date_of_birth": self._date_or_none(user_data["dateOfBirth"]),
+                "how_did_you_find_out_about_our_service": None,
+                "language_preference": "en-GB",
+                "has_email_address_been_verified": 1,  # <===== actually verify this
+                "allow_login": 1,
+                "must_change_password": 1,  # <===== !!! make sure that everybody knows this is coming !!!
+                "is_case_worker": 0,
+                "is_case_worker_manager": 0,
+                "is_administrator": 0,
+                "totp_secret": None,
+                "totp_enabled": 0,
+                "totp_enabled_at_utc": None,
+                "deletion_requested": 0,
+                "deletion_request_reason": None,
             })
 
-            for property_key, property_value in user_data["additionalProperties"].items():
-                # enum property
-                if isinstance(property_value, dict):
-                    if property_value.get("@type") != "enum-json-v1":
-                        continue
+            for property_key, property_values in user_data["additionalProperties"].items():
+                for property_value in property_values:
+                    user_property_rows.append({
+                        "id": uuid.uuid4(),
+                        "tenant_id": tenant_id,
+                        "created_at_utc": user_data["creationTimestamp"],
+                        "created_by_user_id": None,
+                        "last_updated_at_utc": None,
+                        "last_updated_by_user_id": None,
+                        "user_id": user_id,
+                        "display_name": property_key,
+                        "content_type": "text/plain;",  # charset=utf-8",
+                        "content": property_value,
+                    })
 
-                    enum_name = property_value.get("type")
-                    enum_option = property_value.get("value")
+            # data enumerators (Aux 3 dropdowns): {data_type: [enum_dict, ...]}
+            for property_key, enum_values in user_data["dataEnumerators"].items():
+                for enum_value in enum_values:
+                    enum_name = enum_value.get("type")
+                    enum_option = enum_value.get("value")
 
                     if enum_option is None:
                         continue
@@ -369,68 +384,56 @@ class Step9DataUpload(MigrationStep):
                             f"{property_key} -> {enum_name}={enum_option!r} "
                             f"(no matching enumerator value) -> SKIP"
                         )
-                        unresolved_enum_refs += 1
+                        user_unresolved_enum_refs += 1
                         continue
 
-                    property_rows.append({
-                        "id":                       uuid.uuid4(),
-                        "created_at_utc":           user_data["creationTimestamp"],
-                        "created_by_user_id":       None,
-                        "last_updated_at_utc":      None,
-                        "last_updated_by_user_id":  None,
-                        "user_id":                  user_id,
-                        "original_name":            property_key,
-                        "url_slug":                 property_key,
-                        "content_type":             self.ENUM_REF_CONTENT_TYPE,
-                        "content":                  str(value_uuid),
+                    user_property_rows.append({
+                        "id": enum_value["@id"],
+                        "tenant_id": tenant_id,
+                        "created_at_utc": enum_value["@creationTimestamp"],
+                        "created_by_user_id": None,
+                        "last_updated_at_utc": None,
+                        "last_updated_by_user_id": None,
+                        "user_id": user_id,
+                        "display_name": property_key,
+                        "url_slug": property_key,
+                        "content_type": self.ENUM_REF_CONTENT_TYPE,
+                        "content": str(value_uuid),
                     })
-                    continue
 
-                # scalar property
-                property_rows.append({
-                    "id":                       uuid.uuid4(),
-                    "created_at_utc":           user_data["creationTimestamp"],
-                    "created_by_user_id":       None,
-                    "last_updated_at_utc":      None,
-                    "last_updated_by_user_id":  None,
-                    "user_id":                  user_id,
-                    "original_name":            property_key,
-                    "url_slug":                 property_key,
-                    "content_type":             "text/plain;",  # charset=utf-8",
-                    "content":                  property_value,
-                })
-            wemwbs_data = user_data.get("wemwbs")
-            if wemwbs_data is not None:
-                wemwbs_rows.append({
-                    "id":                               wemwbs_data["@id"],
-                    "created_at_utc":                   wemwbs_data["@creationTimestamp"],
-                    "created_by_user_id":               user_id,
-                    "user_id":                          user_id,
-                    "optimism_score":                   wemwbs_data["optimism"],
-                    "usefulness_score":                 wemwbs_data["usefulness"],
-                    "relaxed_score":                    wemwbs_data["relaxed"],
-                    "interested_in_people_score":       wemwbs_data["interested_in_people"],
-                    "spare_energy_score":               wemwbs_data["spare_energy"],
-                    "problem_handling_score":           wemwbs_data["problem_handling"],
-                    "clear_thought_score":              wemwbs_data["clear_thought"],
-                    "feeling_good_self_score":          wemwbs_data["feeling_good_self"],
-                    "feeling_close_to_people_score":    wemwbs_data["feeling_close_to_people"],
-                    "confidence_score":                 wemwbs_data["confidence"],
-                    "making_up_own_mind_score":         wemwbs_data["make_up_own_mind"],
-                    "feeling_loved_score":              wemwbs_data["feeling_loved"],
-                    "interested_in_new_things_score":   wemwbs_data["interested_in_new_things"],
-                    "feeling_cheerful_score":           wemwbs_data["feeling_cheerful"],
+            for wemwbs_assessment in user_data.get("wemwbs") or []:
+                user_wemwbs_rows.append({
+                    "id": wemwbs_assessment["@id"],
+                    "tenant_id": tenant_id,
+                    "created_at_utc": wemwbs_assessment["@creationTimestamp"],
+                    "created_by_user_id": user_id,
+                    "user_id": user_id,
+                    "optimism_score": wemwbs_assessment["optimism"],
+                    "usefulness_score": wemwbs_assessment["usefulness"],
+                    "relaxed_score": wemwbs_assessment["relaxed"],
+                    "interested_in_people_score": wemwbs_assessment["interested_in_people"],
+                    "spare_energy_score": wemwbs_assessment["spare_energy"],
+                    "problem_handling_score": wemwbs_assessment["problem_handling"],
+                    "clear_thought_score": wemwbs_assessment["clear_thought"],
+                    "feeling_good_self_score": wemwbs_assessment["feeling_good_self"],
+                    "feeling_close_to_people_score": wemwbs_assessment["feeling_close_to_people"],
+                    "confidence_score": wemwbs_assessment["confidence"],
+                    "making_up_own_mind_score": wemwbs_assessment["make_up_own_mind"],
+                    "feeling_loved_score": wemwbs_assessment["feeling_loved"],
+                    "interested_in_new_things_score": wemwbs_assessment["interested_in_new_things"],
+                    "feeling_cheerful_score": wemwbs_assessment["feeling_cheerful"],
                 })
 
-        if unresolved_enum_refs:
-            print(f"    WARNING: {unresolved_enum_refs} enum reference(s) could not be resolved and were skipped")
+        if user_unresolved_enum_refs:
+            print(f"    WARNING: {user_unresolved_enum_refs} enum reference(s) could not be resolved and were skipped")
 
         self.write_many_to_database(
             target=3,
             query="""
-                INSERT INTO user__users
+                INSERT INTO within_tenancy__user__users
                 (
                     id,
+                    tenant_id,
                     created_at_utc,
                     created_by_user_id,
                     last_updated_at_utc,
@@ -459,6 +462,7 @@ class Step9DataUpload(MigrationStep):
                 VALUES
                 (
                     %(id)s,
+                    %(tenant_id)s,
                     %(created_at_utc)s,
                     %(created_by_user_id)s,
                     %(last_updated_at_utc)s,
@@ -491,45 +495,46 @@ class Step9DataUpload(MigrationStep):
         self.write_many_to_database(
             target=3,
             query="""
-                INSERT INTO user__additional_properties
+                INSERT INTO within_tenancy__user__additional_properties
                 (
                     id,
+                    tenant_id,
                     created_at_utc,
                     created_by_user_id,
                     last_updated_at_utc,
                     last_updated_by_user_id,
                     user_id,
-                    original_name,
-                    url_slug,
+                    display_name,
                     content_type,
                     content
                 )
                 VALUES
                 (
                     %(id)s,
+                    %(tenant_id)s,
                     %(created_at_utc)s,
                     %(created_by_user_id)s,
                     %(last_updated_at_utc)s,
                     %(last_updated_by_user_id)s,
                     %(user_id)s,
-                    %(original_name)s,
-                    %(url_slug)s,
+                    %(display_name)s,
                     %(content_type)s,
                     %(content)s
                 );
             """,
-            args_list=property_rows,
+            args_list=user_property_rows,
         )
 
         self.write_many_to_database(
             target=3,
             query="""
-                INSERT INTO user__wemwbs_assessments
+                INSERT INTO within_tenancy__user__wemwbs_assessments
                 (
                     id,
+                    tenant_id,
                     created_at_utc,
                     created_by_user_id,
-                    UserId,
+                    user_id,
                     optimism_score,
                     usefulness_score,
                     relaxed_score,
@@ -548,6 +553,7 @@ class Step9DataUpload(MigrationStep):
                 VALUES
                 (
                     %(id)s,
+                    %(tenant_id)s,
                     %(created_at_utc)s,
                     %(created_by_user_id)s,
                     %(user_id)s,
@@ -567,7 +573,7 @@ class Step9DataUpload(MigrationStep):
                     %(feeling_cheerful_score)s
                 );
             """,
-            args_list=wemwbs_rows,
+            args_list=user_wemwbs_rows,
         )
 
 
@@ -589,19 +595,21 @@ class Step9DataUpload(MigrationStep):
         for case_id, case_data in self.indexed_data["cases"].items():
             case_rows.append({
                 "id":                       case_id,
+                "tenant_id":                tenant_id,
                 "created_at_utc":           case_data["creationTimestamp"],
                 "created_by_user_id":       None,
                 "last_updated_at_utc":      None,
                 "last_updated_by_user_id":  None,
                 "title":                    case_data["caseTitle"],
                 "description":              case_data["caseDescription"],
-                "sensitivity":              "confidential",
-                "status":                   "open",
+                "sensitivity":              "Confidential",
+                "status":                   "Open",
             })
 
             for user_id in case_data["subjects"]:
                 client_rows.append({
                     "id":                   uuid.uuid4(),
+                    "tenant_id":            tenant_id,
                     "created_at_utc":       case_data["creationTimestamp"],
                     "created_by_user_id":   None,
                     "case_id":              case_id,
@@ -611,18 +619,34 @@ class Step9DataUpload(MigrationStep):
             for user_id in case_data["representatives"]:
                 worker_rows.append({
                     "id":                   uuid.uuid4(),
+                    "tenant_id":            tenant_id,
                     "created_at_utc":       case_data["creationTimestamp"],
                     "created_by_user_id":   None,
                     "case_id":              case_id,
                     "user_id":              user_id,
                 })
 
+            for timeline_entry_id, timeline_entry_data in case_data["timeline"].items():
+                timeline_entry_data["dataAccess"] = json.loads(timeline_entry_data["dataAccess"])
+                timeline_rows.append({
+                    "id":                   timeline_entry_id,
+                    "tenant_id":            tenant_id,
+                    "created_at_utc":       case_data["creationTimestamp"],
+                    "created_by_user_id":   None,
+                    "case_id":              case_id,
+                    "entry_type":           "Note.User",
+                    "occurred_at_utc":      self._to_mysql_datetime(timeline_entry_data["dataAccess"]["timestamp"]),
+                    "title":                timeline_entry_data["dataAccess"]["title"],
+                    "description":          timeline_entry_data["dataAccess"]["description"],
+                })
+
         self.write_many_to_database(
             target=3,
             query="""
-                INSERT INTO case__cases
+                INSERT INTO within_tenancy__case__cases
                 (
                     id,
+                    tenant_id,
                     created_at_utc,
                     created_by_user_id,
                     last_updated_at_utc,
@@ -635,6 +659,7 @@ class Step9DataUpload(MigrationStep):
                 VALUES
                 (
                     %(id)s,
+                    %(tenant_id)s,
                     %(created_at_utc)s,
                     %(created_by_user_id)s,
                     %(last_updated_at_utc)s,
@@ -651,9 +676,10 @@ class Step9DataUpload(MigrationStep):
         self.write_many_to_database(
             target=3,
             query="""
-                INSERT INTO case__clients
+                INSERT INTO within_tenancy__case__clients
                 (
                     id,
+                    tenant_id,
                     created_at_utc,
                     created_by_user_id,
                     case_id,
@@ -662,6 +688,7 @@ class Step9DataUpload(MigrationStep):
                 VALUES
                 (
                     %(id)s,
+                    %(tenant_id)s,
                     %(created_at_utc)s,
                     %(created_by_user_id)s,
                     %(case_id)s,
@@ -674,9 +701,10 @@ class Step9DataUpload(MigrationStep):
         self.write_many_to_database(
             target=3,
             query="""
-                INSERT INTO case__workers
+                INSERT INTO within_tenancy__case__workers
                 (
                     id,
+                    tenant_id,
                     created_at_utc,
                     created_by_user_id,
                     case_id,
@@ -685,6 +713,7 @@ class Step9DataUpload(MigrationStep):
                 VALUES
                 (
                     %(id)s,
+                    %(tenant_id)s,
                     %(created_at_utc)s,
                     %(created_by_user_id)s,
                     %(case_id)s,
@@ -692,6 +721,37 @@ class Step9DataUpload(MigrationStep):
                 );
             """,
             args_list=worker_rows,
+        )
+
+        self.write_many_to_database(
+            target=3,
+            query="""
+                INSERT INTO within_tenancy__case__timeline
+                (
+                    id,
+                    tenant_id,
+                    created_at_utc,
+                    created_by_user_id,
+                    case_id,
+                    entry_type,
+                    occurred_at_utc,
+                    title,
+                    description
+                )
+                VALUES
+                (
+                    %(id)s,
+                    %(tenant_id)s,
+                    %(created_at_utc)s,
+                    %(created_by_user_id)s,
+                    %(case_id)s,
+                    %(entry_type)s,
+                    %(occurred_at_utc)s,
+                    %(title)s,
+                    %(description)s
+                );
+            """,
+            args_list=timeline_rows,
         )
 
 

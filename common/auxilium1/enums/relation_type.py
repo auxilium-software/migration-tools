@@ -8,3 +8,5 @@ class RelationType(str, Enum):
     SUBJECT = "SUBJECT"
     RECIPIENT = "RECIPIENT"
     ABOUT = "ABOUT"
+
+    REPRESENTATIVE = "REPRESENTATIVE"

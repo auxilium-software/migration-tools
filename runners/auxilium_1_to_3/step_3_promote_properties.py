@@ -155,6 +155,7 @@ class Step3PromoteProperties(MigrationStep):
             elif schema in MESSAGE_SCHEMAS:
                 messages[pointer_id] = pointer_details
             elif schema in TIMELINE_SCHEMAS:
+                self._resolve_inline(pointer_details)
                 timeline[pointer_id] = pointer_details
             elif schema in TODO_SCHEMAS:
                 todo[pointer_id] = pointer_details
