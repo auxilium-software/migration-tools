@@ -1,5 +1,6 @@
 import json
 
+from common.auxilium1.enums.data_location import DataLocation
 from common.auxilium1.enums.data_type import DataType
 from common.auxilium1.enums.object_schema import ObjectSchema
 from common.enums.dump_file import DumpFile
@@ -44,13 +45,13 @@ TRANSFORMS = {
 }
 
 # first-class fields: always present at root, default None.
-# enum-json data types are NOT here any more -> they go to dataEnumerators.
+# enum-json data types are NOT here (-> dataEnumerators).
+# WEMWBS is NOT here either (-> wemwbs list), since it can repeat per user.
 USER_ROOT_FIELDS = {
     DataType.LANGUAGE_PREFERENCE.value: "languagePreference",
     DataType.HOME_ADDRESS.value: "fullAddress",
     DataType.PHONE_NUMBER.value: "telephoneNumber",
     DataType.DATE_OF_BIRTH.value: "dateOfBirth",
-    DataType.WEMWBS.value: "wemwbs",
 }
 
 CASE_ROOT_FIELDS = {
@@ -60,7 +61,7 @@ CASE_ROOT_FIELDS = {
     DataType.CASE_REFERRER.value: "caseReferrer",
 }
 
-# scalar "properties": promote to root fields / dataEnumerators / additionalProperties
+# scalar "properties": promote to root fields / wemwbs / dataEnumerators / additionalProperties
 SCALAR_SCHEMAS = {
     ObjectSchema.TEXT.value,
     ObjectSchema.TEXT_ISO_DATE.value,
@@ -96,19 +97,26 @@ ASSIGNMENT_SCHEMAS = {
 }
 
 
-
 class Step3PromoteProperties(MigrationStep):
     def __init__(self):
         super().__init__()
         self.builder = {}
 
-    @staticmethod
-    def _process(entity: dict, root_fields: dict) -> None:
+    def _resolve_inline(self, pointer_details: dict) -> None:
+        if pointer_details["dataLocation"] == DataLocation.LOCAL_FILE.value:
+            pointer_details["dataAccess"] = self.grab_data_from_data_location_automatically(
+                data_location=pointer_details["dataLocation"],
+                data_access=pointer_details["dataAccess"],
+            )
+            pointer_details["dataLocation"] = DataLocation.IN_DATABASE.value
+
+    def _process(self, entity: dict, root_fields: dict) -> None:
         # pop so dataPointers is gone from the entity once we're done
         data_pointers = entity.pop("dataPointers")
 
         additional = {}
         data_enumerators = {}
+        wemwbs = []
         files = {}
         messages = {}
         timeline = {}
@@ -124,17 +132,23 @@ class Step3PromoteProperties(MigrationStep):
             data_type = pointer_details["dataType"]
 
             if schema in SCALAR_SCHEMAS:
-                value = pointer_details["dataAccess"]
+                value = self.grab_data_from_data_location_automatically(
+                    data_location=pointer_details["dataLocation"],
+                    data_access=pointer_details["dataAccess"]
+                )
+
                 transform = TRANSFORMS.get(data_type)
                 if transform is not None:
                     value = transform(pointer_id, pointer_details, value)
 
-                if isinstance(value, dict) and value.get("@type") == "enum-json-v1":
-                    data_enumerators[data_type] = value
+                if data_type == DataType.WEMWBS.value:
+                    wemwbs.append(value)
+                elif isinstance(value, dict) and value.get("@type") == "enum-json-v1":
+                    data_enumerators.setdefault(data_type, []).append(value)
                 elif data_type in root_fields:
                     entity[root_fields[data_type]] = value
                 else:
-                    additional[data_type] = value
+                    additional.setdefault(data_type, []).append(value)
 
             elif schema in FILE_SCHEMAS:
                 files[pointer_id] = pointer_details
@@ -152,8 +166,13 @@ class Step3PromoteProperties(MigrationStep):
                     f"(dataType {data_type!r})"
                 )
 
+        wemwbs.sort(key=lambda v: v["@creationTimestamp"])
+        for series in data_enumerators.values():
+            series.sort(key=lambda v: v["@creationTimestamp"])
+
         entity["additionalProperties"] = additional
         entity["dataEnumerators"] = data_enumerators
+        entity["wemwbs"] = wemwbs
         entity["files"] = files
         entity["messages"] = messages
         entity["timeline"] = timeline
