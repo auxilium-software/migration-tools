@@ -1,0 +1,43 @@
+{
+    "accountTypes": {
+        "CONTACT_ONLY": {
+            "allowLogin": false
+        },
+        "VERIFIED_CONTACT": {},
+        "WEB_ACCOUNT": {}
+    },
+    "caseStatuses": {
+        "STAGING": "Staging",
+        "OPEN": "Open",
+        "CLOSED": "Closed"
+    },
+    "caseSensitivities": {
+        "STAGING": "Confidential"
+    },
+    "caseUserRelations": {
+        "SUBJECT": "client",
+        "ASSIGNED": "worker",
+        "REPRESENTATIVE": "worker"
+    },
+    "caseUserRelationLabels": {
+        "REPRESENTATIVE": "Representative"
+    },
+    "todoStatuses": {
+        "_default": "NeedsAction"
+    },
+    "todoPriorities": {
+        "_default": "Medium"
+    },
+    "propertyLabels": {
+        "CASE_REFERRER": "Referrer",
+        "BRIEF_DESCRIPTION": "Brief Description",
+        "WEMWBS": "WEMWBS"
+    },
+    "users": {
+        "mustChangePassword": true,
+        "markEmailAddressesVerified": true
+    },
+    "unownedDataPointers": {
+        "action": "attachToRelatedUser"
+    }
+}

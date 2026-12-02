@@ -1,25 +1,21 @@
 import json
 
-from common.auxilium1.enums.data_location import DataLocation
 from common.auxilium1.enums.data_type import DataType
 from common.auxilium1.enums.object_schema import ObjectSchema
 from common.enums.dump_file import DumpFile
 from common.superclasses.migration_step import MigrationStep
 
 
-def _to_locale(data_pointer_id: str, data_pointer_details: str, raw: str):
+def _to_locale(data_pointer_id: str, data_pointer_details: dict, raw: str):
     return json.loads(raw)["value"].lower() + "-GB"
 
-def _to_consent_bool(data_pointer_id: str, data_pointer_details: str, raw: str):
-    return json.loads(raw)["value"] == "YES"
-
-def _to_wemwbs(data_pointer_id: str, data_pointer_details: str, raw: str):
+def _to_wemwbs(data_pointer_id: str, data_pointer_details: dict, raw: str):
     temp = {k: int(v) for k, v in json.loads(raw).items()}
     temp["@id"] = data_pointer_id
     temp["@creationTimestamp"] = data_pointer_details["creationTimestamp"]
     return temp
 
-def _to_dict(data_pointer_id: str, data_pointer_details: str, raw: str):
+def _to_dict(data_pointer_id: str, data_pointer_details: dict, raw: str):
     temp = {
         k: v for k, v in json.loads(raw).items()
     }
@@ -75,13 +71,13 @@ FILE_SCHEMAS = {
     ObjectSchema.IMAGE.value,
     ObjectSchema.AUDIO.value,
     ObjectSchema.VIDEO.value,
+    ObjectSchema.RFC822.value,  # raw emails are kept losslessly as .eml attachments
 }
 
 # communications -> entity["messages"]
 MESSAGE_SCHEMAS = {
     ObjectSchema.MESSAGE_JSON_V1.value,
     ObjectSchema.EMAIL_JSON_V1.value,
-    ObjectSchema.RFC822.value,
 }
 
 # timeline notes -> entity["timeline"]
@@ -98,19 +94,27 @@ ASSIGNMENT_SCHEMAS = {
 
 
 class Step3PromoteProperties(MigrationStep):
-    def __init__(self):
-        super().__init__()
+    def __init__(self, configuration):
+        super().__init__(configuration)
         self.builder = {}
+        self.problems = []
 
-    def _resolve_inline(self, pointer_details: dict) -> None:
-        if pointer_details["dataLocation"] == DataLocation.LOCAL_FILE.value:
+    def _resolve_inline(self, pointer_id: str, pointer_details: dict) -> bool:
+        """Swaps dataAccess for the pointer's text content. Returns False (and reports) if it can't be read."""
+        if pointer_details.get("decryptionFailed"):
+            self.problems.append({"dataUuid": pointer_id, "problem": "in-database value could not be decrypted"})
+            return False
+        try:
             pointer_details["dataAccess"] = self.grab_data_from_data_location_automatically(
                 data_location=pointer_details["dataLocation"],
                 data_access=pointer_details["dataAccess"],
             )
-            pointer_details["dataLocation"] = DataLocation.IN_DATABASE.value
+        except (OSError, UnicodeDecodeError, RuntimeError) as e:
+            self.problems.append({"dataUuid": pointer_id, "problem": f"content could not be read: {e}"})
+            return False
+        return True
 
-    def _process(self, entity: dict, root_fields: dict) -> None:
+    def _process(self, entity_id: str, entity: dict, root_fields: dict) -> None:
         # pop so dataPointers is gone from the entity once we're done
         data_pointers = entity.pop("dataPointers")
 
@@ -122,55 +126,82 @@ class Step3PromoteProperties(MigrationStep):
         timeline = {}
         todo = {}
         assignment_record = {}
-
-        # every first-class field exists, even if the source had no value
-        for field in root_fields.values():
-            entity[field] = None
+        root_candidates = {}
 
         for pointer_id, pointer_details in data_pointers.items():
             schema = pointer_details["objectSchema"]
             data_type = pointer_details["dataType"]
 
             if schema in SCALAR_SCHEMAS:
-                value = self.grab_data_from_data_location_automatically(
-                    data_location=pointer_details["dataLocation"],
-                    data_access=pointer_details["dataAccess"]
-                )
+                if not self._resolve_inline(pointer_id, pointer_details):
+                    continue
+                value = pointer_details["dataAccess"]
 
                 transform = TRANSFORMS.get(data_type)
                 if transform is not None:
-                    value = transform(pointer_id, pointer_details, value)
+                    try:
+                        value = transform(pointer_id, pointer_details, value)
+                    except (ValueError, KeyError, TypeError, AttributeError) as e:
+                        self.problems.append({
+                            "dataUuid": pointer_id, "ownerUuid": entity_id,
+                            "problem": f"{data_type} value could not be decoded ({e}); kept as text",
+                        })
+                        transform = None
 
-                if data_type == DataType.WEMWBS.value:
+                if data_type == DataType.WEMWBS.value and transform is not None:
                     wemwbs.append(value)
                 elif isinstance(value, dict) and value.get("@type") == "enum-json-v1":
                     data_enumerators.setdefault(data_type, []).append(value)
                 elif data_type in root_fields:
-                    entity[root_fields[data_type]] = value
+                    root_candidates.setdefault(data_type, []).append({
+                        "@id": pointer_id,
+                        "@creationTimestamp": pointer_details["creationTimestamp"],
+                        "value": value,
+                    })
                 else:
-                    additional.setdefault(data_type, []).append(value)
+                    additional.setdefault(data_type, []).append({
+                        "@id": pointer_id,
+                        "@creationTimestamp": pointer_details["creationTimestamp"],
+                        "value": value,
+                    })
 
             elif schema in FILE_SCHEMAS:
                 files[pointer_id] = pointer_details
             elif schema in MESSAGE_SCHEMAS:
-                messages[pointer_id] = pointer_details
+                if self._resolve_inline(pointer_id, pointer_details):
+                    messages[pointer_id] = pointer_details
             elif schema in TIMELINE_SCHEMAS:
-                self._resolve_inline(pointer_details)
-                timeline[pointer_id] = pointer_details
+                if self._resolve_inline(pointer_id, pointer_details):
+                    timeline[pointer_id] = pointer_details
             elif schema in TODO_SCHEMAS:
-                todo[pointer_id] = pointer_details
+                if self._resolve_inline(pointer_id, pointer_details):
+                    todo[pointer_id] = pointer_details
             elif schema in ASSIGNMENT_SCHEMAS:
-                assignment_record[pointer_id] = pointer_details
+                if self._resolve_inline(pointer_id, pointer_details):
+                    assignment_record[pointer_id] = pointer_details
             else:
                 raise ValueError(
                     f"unhandled objectSchema {schema!r} on pointer {pointer_id!r} "
                     f"(dataType {data_type!r})"
                 )
 
-        wemwbs.sort(key=lambda v: v["@creationTimestamp"])
-        for series in data_enumerators.values():
-            series.sort(key=lambda v: v["@creationTimestamp"])
+        # every first-class field exists, even if the source had no value.
+        # If Auxilium 1 held more than one current value, the newest wins and the rest are kept as additional properties rather than dropped.
+        sources = {}
+        for data_type, field in root_fields.items():
+            candidates = sorted(root_candidates.get(data_type, []), key=lambda c: c["@creationTimestamp"] or "")
+            entity[field] = candidates[-1]["value"] if candidates else None
+            sources[field] = {k: candidates[-1][k] for k in ("@id", "@creationTimestamp")} if candidates else None
+            if len(candidates) > 1:
+                additional.setdefault(data_type, []).extend(candidates[:-1])
 
+        wemwbs.sort(key=lambda v: v["@creationTimestamp"] or "")
+        for series in data_enumerators.values():
+            series.sort(key=lambda v: v["@creationTimestamp"] or "")
+        for series in additional.values():
+            series.sort(key=lambda v: v["@creationTimestamp"] or "")
+
+        entity["@rootFieldSources"] = sources
         entity["additionalProperties"] = additional
         entity["dataEnumerators"] = data_enumerators
         entity["wemwbs"] = wemwbs
@@ -185,13 +216,17 @@ class Step3PromoteProperties(MigrationStep):
         self.builder = {
             "users": live_data["users"],
             "cases": live_data["cases"],
-            "communications": live_data["communications"],
             "enumeratorDefinitions": live_data["enumeratorDefinitions"],
+            "unmigrated": live_data["unmigrated"],
         }
 
-        for user_details in self.builder["users"].values():
-            self._process(user_details, USER_ROOT_FIELDS)
-        for case_details in self.builder["cases"].values():
-            self._process(case_details, CASE_ROOT_FIELDS)
+        for user_id, user_details in self.builder["users"].items():
+            self._process(user_id, user_details, USER_ROOT_FIELDS)
+        for case_id, case_details in self.builder["cases"].items():
+            self._process(case_id, case_details, CASE_ROOT_FIELDS)
 
+        self.builder["unmigrated"]["unreadableDataPointers"] = self.problems
         self.write_to_cache_file(target=DumpFile.AUX_1_TO_3_STEP_3_PROMOTE, data=self.builder)
+
+        if self.problems:
+            print(f"    WARNING: {len(self.problems)} data pointer(s) could not be read or decoded (see report)")
