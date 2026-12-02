@@ -17,7 +17,7 @@ class DecryptionManager:
         assert len(self._key) in (16, 24, 32), \
             f"Invalid key length {len(self._key)} bytes - expected 16, 24, or 32"
 
-    def decrypt(self, data: "str | bytes") -> str:
+    def decrypt(self, data: str|bytes) -> str:
         if isinstance(data, (bytes, bytearray)):
             indicator = chr(data[0])
         else:
